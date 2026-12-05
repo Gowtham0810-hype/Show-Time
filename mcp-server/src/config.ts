@@ -13,6 +13,7 @@ export const config = {
   defaultUserEmail: process.env.CINEAI_USER_EMAIL?.trim(),
   defaultUserPassword: process.env.CINEAI_USER_PASSWORD?.trim(),
   apiTimeoutMs: parseInt(process.env.API_TIMEOUT_MS || "15000", 10),
+  sessionTtlMs: parseInt(process.env.MCP_SESSION_TTL_MS || String(60 * 60 * 1000), 10),
   serverName: "cineai-mcp-server",
   serverVersion: "1.0.0",
 };

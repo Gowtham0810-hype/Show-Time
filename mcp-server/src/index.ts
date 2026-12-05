@@ -82,8 +82,35 @@ if (isStdio) {
 
   app.use(express.json({ limit: "5mb" }));
 
-  // Map to store active Streamable HTTP transports by Mcp-Session-Id
-  const transports = new Map<string, StreamableHTTPServerTransport>();
+  interface ActiveSession {
+    transport: StreamableHTTPServerTransport;
+    lastActivityAt: number;
+  }
+
+  // Map to store active Streamable HTTP sessions by Mcp-Session-Id
+  const sessions = new Map<string, ActiveSession>();
+
+  const cleanupSession = (sid?: string) => {
+    if (!sid) return;
+    sessions.delete(sid);
+    sessionStore.clear(sid);
+  };
+
+  // Sweep idle sessions that never sent DELETE /mcp
+  const sweepIntervalMs = Math.min(Math.max(Math.floor(config.sessionTtlMs / 4), 250), 5 * 60 * 1000);
+  const sweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [sid, entry] of sessions.entries()) {
+      if (now - entry.lastActivityAt >= config.sessionTtlMs) {
+        console.log(`[MCP] Evicting idle session: ${sid}`);
+        cleanupSession(sid);
+        entry.transport.close().catch((err) => {
+          console.error(`[MCP] Error closing idle transport ${sid}:`, err);
+        });
+      }
+    }
+  }, sweepIntervalMs);
+  sweepTimer.unref();
 
   // 1. Healthcheck for Railway and monitoring
   app.get("/health", (_req: Request, res: Response) => {
@@ -93,7 +120,8 @@ if (isStdio) {
       service: config.serverName,
       version: config.serverVersion,
       backendUrl: config.baseUrl,
-      activeSessions: transports.size,
+      activeSessions: sessions.size,
+      sessionTtlMs: config.sessionTtlMs,
       defaultAuthenticated: sessionStore.isAuthenticated(),
       timestamp: new Date().toISOString(),
     });
@@ -130,7 +158,7 @@ if (isStdio) {
             <ul>
               <li><strong>Transport:</strong> Streamable HTTP (<code>POST</code> / <code>GET</code> / <code>DELETE /mcp</code>)</li>
               <li><strong>Backend Target:</strong> <code>${config.baseUrl}</code></li>
-              <li><strong>Active MCP Sessions:</strong> ${transports.size}</li>
+              <li><strong>Active MCP Sessions:</strong> ${sessions.size}</li>
               <li><strong>Registered Tools:</strong> 19 (Auth, Movies, Theaters, Showtimes, Seat Maps, Recommendations, Holds, Bookings, Alerts)</li>
             </ul>
           </div>
@@ -145,8 +173,8 @@ if (isStdio) {
 
     try {
       if (sessionId) {
-        const existingTransport = transports.get(sessionId);
-        if (!existingTransport) {
+        const existingSession = sessions.get(sessionId);
+        if (!existingSession) {
           console.warn(`[MCP] POST /mcp received for unknown or expired session: ${sessionId}`);
           sendJsonRpcError(
             res,
@@ -156,7 +184,8 @@ if (isStdio) {
           );
           return;
         }
-        await existingTransport.handleRequest(req, res, req.body);
+        existingSession.lastActivityAt = Date.now();
+        await existingSession.transport.handleRequest(req, res, req.body);
         return;
       }
 
@@ -170,18 +199,13 @@ if (isStdio) {
       );
 
       let transport: StreamableHTTPServerTransport;
-      const cleanupSession = (sid?: string) => {
-        if (!sid) return;
-        transports.delete(sid);
-        sessionStore.clear(sid);
-      };
 
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         enableJsonResponse: false,
         onsessioninitialized: (sid) => {
-          transports.set(sid, transport);
-          console.log(`[MCP] Session initialized: ${sid} (Active sessions: ${transports.size})`);
+          sessions.set(sid, { transport, lastActivityAt: Date.now() });
+          console.log(`[MCP] Session initialized: ${sid} (Active sessions: ${sessions.size})`);
         },
         onsessionclosed: (sid) => {
           console.log(`[MCP] Session closed via DELETE: ${sid}`);
@@ -191,7 +215,7 @@ if (isStdio) {
 
       transport.onclose = () => {
         const sid = transport.sessionId;
-        if (sid && transports.has(sid)) {
+        if (sid && sessions.has(sid)) {
           console.log(`[MCP] Transport closed for session: ${sid}`);
           cleanupSession(sid);
         }
@@ -217,14 +241,15 @@ if (isStdio) {
       return;
     }
 
-    const transport = transports.get(sessionId);
-    if (!transport) {
+    const session = sessions.get(sessionId);
+    if (!session) {
       sendJsonRpcError(res, 404, -32001, `Session ${sessionId} not found or expired.`);
       return;
     }
 
+    session.lastActivityAt = Date.now();
     try {
-      await transport.handleRequest(req, res);
+      await session.transport.handleRequest(req, res);
     } catch (err: any) {
       console.error(`[MCP] Error handling ${req.method} /mcp for session ${sessionId}:`, err);
       if (!res.headersSent) {
@@ -252,16 +277,17 @@ if (isStdio) {
 
   // Graceful shutdown
   const shutdown = async (signal: string) => {
-    console.log(`[MCP] Received ${signal}, shutting down active sessions (${transports.size})...`);
-    for (const [sid, transport] of transports.entries()) {
+    clearInterval(sweepTimer);
+    console.log(`[MCP] Received ${signal}, shutting down active sessions (${sessions.size})...`);
+    for (const [sid, entry] of sessions.entries()) {
       try {
-        await transport.close();
+        await entry.transport.close();
       } catch (err) {
         console.error(`[MCP] Error closing transport ${sid}:`, err);
       }
       sessionStore.clear(sid);
     }
-    transports.clear();
+    sessions.clear();
     httpServer.close(() => {
       process.exit(0);
     });
