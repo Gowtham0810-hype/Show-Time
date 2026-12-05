@@ -31,7 +31,7 @@ The entire full-stack ecosystem — consisting of the relational database, in-me
 | **Backend Service** | Java 21 / Spring Boot 3.3.5 | `Online` | REST API, security filter chain, and transactional booking engine |
 | **Postgres** | PostgreSQL 16 (`postgres-volume`) | `Online` | ACID relational persistence for movies, venues, seats, and bookings |
 | **Redis** | Redis 7 (`redis-volume`) | `Online` | Distributed 5-minute TTL seat holds preventing race conditions |
-| **MCP Server** | Node.js / Express (SSE) | `Online` | Model Context Protocol bridge allowing Claude AI to book tickets |
+| **MCP Server** | Node.js / Express (Streamable HTTP) | `Online` | Model Context Protocol bridge allowing Claude AI to book tickets |
 
 ---
 

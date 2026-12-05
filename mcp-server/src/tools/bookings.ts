@@ -3,7 +3,9 @@ import { z } from "zod";
 import { requestBackend } from "../api-client.js";
 import { sessionStore } from "../session-store.js";
 
-export function registerBookingTools(server: McpServer, sessionId?: string): void {
+export function registerBookingTools(server: McpServer, getSessionId?: () => string | undefined): void {
+  const resolveSessionId = (extra?: { sessionId?: string }) => extra?.sessionId ?? getSessionId?.();
+
   // 1. hold_seats
   server.tool(
     "hold_seats",
@@ -12,7 +14,8 @@ export function registerBookingTools(server: McpServer, sessionId?: string): voi
       showtimeId: z.number().describe("Showtime ID"),
       seatIds: z.array(z.union([z.number(), z.string()])).min(1).describe("List of Seat IDs or seat codes (e.g. [101, 102] or ['F5', 'F6'])"),
     },
-    async ({ showtimeId, seatIds }) => {
+    async ({ showtimeId, seatIds }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const res = await requestBackend({
           method: "POST",
@@ -65,7 +68,8 @@ export function registerBookingTools(server: McpServer, sessionId?: string): voi
       showtimeId: z.number().optional().describe("Showtime ID (if booking directly without holdToken)"),
       seatIds: z.array(z.number()).optional().describe("List of Seat IDs (if booking directly without holdToken)"),
     },
-    async ({ holdToken, showtimeId, seatIds }) => {
+    async ({ holdToken, showtimeId, seatIds }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const session = sessionStore.get(sessionId);
         const activeHoldToken = holdToken || session?.lastHoldToken;
@@ -97,10 +101,7 @@ export function registerBookingTools(server: McpServer, sessionId?: string): voi
         });
 
         // Clear hold token since booking completed
-        if (session) {
-          delete session.lastHoldToken;
-          delete session.lastHoldExpiresAt;
-        }
+        sessionStore.clearHoldToken(sessionId);
 
         const ref = booking.bookingRef || booking.bookingReference || booking.reference || `BK-${booking.id}`;
         const movie = booking.movieTitle || booking.movie?.title || "Movie";
@@ -142,7 +143,8 @@ export function registerBookingTools(server: McpServer, sessionId?: string): voi
     "get_my_bookings",
     "View all ticket reservations and bookings made by the currently logged-in user.",
     {},
-    async () => {
+    async (_args, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const bookings: any[] = await requestBackend({
           method: "GET",
@@ -203,7 +205,8 @@ export function registerBookingTools(server: McpServer, sessionId?: string): voi
     {
       reference: z.string().describe("Booking reference number (e.g. 'BK-A2Q5LR')"),
     },
-    async ({ reference }) => {
+    async ({ reference }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const b = await requestBackend({
           method: "GET",
@@ -261,7 +264,8 @@ export function registerBookingTools(server: McpServer, sessionId?: string): voi
     {
       reference: z.string().describe("Booking reference code to cancel (e.g. 'BK-A2Q5LR')"),
     },
-    async ({ reference }) => {
+    async ({ reference }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const res = await requestBackend({
           method: "DELETE",
@@ -294,7 +298,8 @@ export function registerBookingTools(server: McpServer, sessionId?: string): voi
     {
       holdToken: z.string().optional().describe("Hold token to release (if omitted, releases this session's active seat hold)"),
     },
-    async ({ holdToken }) => {
+    async ({ holdToken }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const session = sessionStore.get(sessionId);
         const tokenToRelease = holdToken || session?.lastHoldToken;
@@ -312,10 +317,7 @@ export function registerBookingTools(server: McpServer, sessionId?: string): voi
           requiresAuth: true,
         });
 
-        if (session) {
-          delete session.lastHoldToken;
-          delete session.lastHoldExpiresAt;
-        }
+        sessionStore.clearHoldToken(sessionId);
 
         return {
           content: [

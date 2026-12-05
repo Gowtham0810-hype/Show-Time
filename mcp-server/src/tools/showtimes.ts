@@ -2,13 +2,16 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { requestBackend } from "../api-client.js";
 
-export function registerShowtimeTools(server: McpServer, sessionId?: string): void {
+export function registerShowtimeTools(server: McpServer, getSessionId?: () => string | undefined): void {
+  const resolveSessionId = (extra?: { sessionId?: string }) => extra?.sessionId ?? getSessionId?.();
+
   // 1. list_theaters
   server.tool(
     "list_theaters",
     "List all cinema venues and theaters in Chennai available on CINE-AI.",
     {},
-    async () => {
+    async (_args, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const theaters: any[] = await requestBackend({
           method: "GET",
@@ -60,7 +63,8 @@ export function registerShowtimeTools(server: McpServer, sessionId?: string): vo
       theaterId: z.number().optional().describe("Filter by Theater ID"),
       date: z.string().optional().describe("Filter by show date (YYYY-MM-DD format)"),
     },
-    async ({ movieId, movieTitle, theaterId, date }) => {
+    async ({ movieId, movieTitle, theaterId, date }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         let resolvedMovieId = movieId;
 
@@ -139,7 +143,8 @@ export function registerShowtimeTools(server: McpServer, sessionId?: string): vo
     {
       showtimeId: z.number().describe("ID of the showtime to inspect seats for"),
     },
-    async ({ showtimeId }) => {
+    async ({ showtimeId }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const mapRes: any = await requestBackend({
           method: "GET",
@@ -235,7 +240,8 @@ export function registerShowtimeTools(server: McpServer, sessionId?: string): vo
         .default("BEST_VIEW")
         .describe("Seat selection preference"),
     },
-    async ({ showtimeId, count = 2, preference = "BEST_VIEW" }) => {
+    async ({ showtimeId, count = 2, preference = "BEST_VIEW" }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const mapRes: any = await requestBackend({
           method: "GET",

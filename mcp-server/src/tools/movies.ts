@@ -2,7 +2,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { requestBackend } from "../api-client.js";
 
-export function registerMovieTools(server: McpServer, sessionId?: string): void {
+export function registerMovieTools(server: McpServer, getSessionId?: () => string | undefined): void {
+  const resolveSessionId = (extra?: { sessionId?: string }) => extra?.sessionId ?? getSessionId?.();
+
   // 1. search_movies
   server.tool(
     "search_movies",
@@ -13,7 +15,8 @@ export function registerMovieTools(server: McpServer, sessionId?: string): void 
       genre: z.string().optional().describe("Filter by genre (e.g. 'Action', 'Drama', 'Sci-Fi')"),
       language: z.string().optional().describe("Filter by language (e.g. 'Tamil', 'English', 'Telugu')"),
     },
-    async ({ query, status = "ALL", genre, language }) => {
+    async ({ query, status = "ALL", genre, language }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const params: Record<string, string> = {};
         if (status && status !== "ALL") {
@@ -106,7 +109,8 @@ export function registerMovieTools(server: McpServer, sessionId?: string): void 
     {
       movieId: z.number().describe("ID of the movie"),
     },
-    async ({ movieId }) => {
+    async ({ movieId }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const m = await requestBackend({
           method: "GET",

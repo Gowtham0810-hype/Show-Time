@@ -2,7 +2,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { requestBackend } from "../api-client.js";
 
-export function registerAlertTools(server: McpServer, sessionId?: string): void {
+export function registerAlertTools(server: McpServer, getSessionId?: () => string | undefined): void {
+  const resolveSessionId = (extra?: { sessionId?: string }) => extra?.sessionId ?? getSessionId?.();
+
   // 1. create_alert
   server.tool(
     "create_alert",
@@ -13,7 +15,8 @@ export function registerAlertTools(server: McpServer, sessionId?: string): void 
       city: z.string().optional().default("Chennai").describe("City name (defaults to 'Chennai')"),
       screenType: z.string().optional().describe("Preferred screen format (e.g. 'IMAX', '4DX', '2D')"),
     },
-    async ({ movieTitle, theaterName, city = "Chennai", screenType }) => {
+    async ({ movieTitle, theaterName, city = "Chennai", screenType }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const body: Record<string, any> = {
           movieTitle: movieTitle.trim(),
@@ -58,7 +61,8 @@ export function registerAlertTools(server: McpServer, sessionId?: string): void 
     "get_my_alerts",
     "List all movie release alerts created by the authenticated user, along with their current status (ACTIVE, TICKETS_OPEN, TRIGGERED).",
     {},
-    async () => {
+    async (_args, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const alerts: any[] = await requestBackend({
           method: "GET",
@@ -115,7 +119,8 @@ export function registerAlertTools(server: McpServer, sessionId?: string): void 
     {
       alertId: z.number().describe("ID of the alert to cancel"),
     },
-    async ({ alertId }) => {
+    async ({ alertId }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         await requestBackend({
           method: "DELETE",

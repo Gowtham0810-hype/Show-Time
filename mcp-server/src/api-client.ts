@@ -142,7 +142,7 @@ export async function initializeDefaultAuth(): Promise<void> {
       });
 
       if (authRes && authRes.token) {
-        sessionStore.set(undefined, {
+        sessionStore.setDefaultAuth({
           token: authRes.token,
           user: authRes.user,
         });

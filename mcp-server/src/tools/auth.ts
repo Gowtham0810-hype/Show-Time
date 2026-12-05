@@ -3,7 +3,9 @@ import { z } from "zod";
 import { requestBackend } from "../api-client.js";
 import { sessionStore } from "../session-store.js";
 
-export function registerAuthTools(server: McpServer, sessionId?: string): void {
+export function registerAuthTools(server: McpServer, getSessionId?: () => string | undefined): void {
+  const resolveSessionId = (extra?: { sessionId?: string }) => extra?.sessionId ?? getSessionId?.();
+
   // 1. register_account
   server.tool(
     "register_account",
@@ -13,7 +15,8 @@ export function registerAuthTools(server: McpServer, sessionId?: string): void {
       email: z.string().email().describe("Valid email address"),
       password: z.string().min(6).describe("Password (at least 6 characters)"),
     },
-    async ({ fullName, email, password }) => {
+    async ({ fullName, email, password }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const res = await requestBackend({
           method: "POST",
@@ -62,7 +65,8 @@ export function registerAuthTools(server: McpServer, sessionId?: string): void {
       email: z.string().email().describe("Registered email address"),
       password: z.string().describe("Account password"),
     },
-    async ({ email, password }) => {
+    async ({ email, password }, extra) => {
+      const sessionId = resolveSessionId(extra);
       try {
         const res = await requestBackend({
           method: "POST",
@@ -107,7 +111,8 @@ export function registerAuthTools(server: McpServer, sessionId?: string): void {
     "get_current_user",
     "Check who is currently authenticated in this CINE-AI session.",
     {},
-    async () => {
+    async (_args, extra) => {
+      const sessionId = resolveSessionId(extra);
       const current = sessionStore.get(sessionId);
       if (!current || !current.token) {
         return {
@@ -165,7 +170,8 @@ export function registerAuthTools(server: McpServer, sessionId?: string): void {
     "logout_account",
     "Log out of the current CINE-AI session and clear cached authentication tokens.",
     {},
-    async () => {
+    async (_args, extra) => {
+      const sessionId = resolveSessionId(extra);
       sessionStore.clear(sessionId);
       return {
         content: [

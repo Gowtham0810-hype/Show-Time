@@ -21,7 +21,7 @@ This service allows **Claude Desktop**, Claude Web, Antigravity, and any MCP-com
 
 ## 🚀 Quick Setup: Connecting to Claude
 
-### Option A: Hosted on Railway (HTTPS / SSE — Recommended)
+### Option A: Hosted on Railway (Streamable HTTP — Recommended)
 
 No custom domain is needed. Railway provides a free public HTTPS domain with trusted SSL certificates out of the box.
 
@@ -45,7 +45,7 @@ No custom domain is needed. Railway provides a free public HTTPS domain with tru
      ```text
      https://<your-railway-mcp-domain>.up.railway.app/mcp
      ```
-   - That's it! Claude will establish the persistent SSE connection, load all 17 tools, and be ready to chat.
+   - That's it! Claude will initialize a Streamable HTTP session (`Mcp-Session-Id`) over `POST`/`GET`/`DELETE /mcp`, load all tools, and be ready to chat.
 
 ---
 

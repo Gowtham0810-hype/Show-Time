@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import express, { Request, Response } from "express";
 import cors from "cors";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { config } from "./config.js";
 import { sessionStore } from "./session-store.js";
 import { initializeDefaultAuth } from "./api-client.js";
@@ -14,19 +16,32 @@ import { registerBookingTools } from "./tools/bookings.js";
 import { registerAlertTools } from "./tools/alerts.js";
 
 /** Factory to instantiate an MCP Server instance with all tools registered */
-export function createMcpServer(sessionId?: string): McpServer {
+export function createMcpServer(getSessionId?: () => string | undefined): McpServer {
   const server = new McpServer({
     name: config.serverName,
     version: config.serverVersion,
   });
 
-  registerAuthTools(server, sessionId);
-  registerMovieTools(server, sessionId);
-  registerShowtimeTools(server, sessionId);
-  registerBookingTools(server, sessionId);
-  registerAlertTools(server, sessionId);
+  registerAuthTools(server, getSessionId);
+  registerMovieTools(server, getSessionId);
+  registerShowtimeTools(server, getSessionId);
+  registerBookingTools(server, getSessionId);
+  registerAlertTools(server, getSessionId);
 
   return server;
+}
+
+function getHeaderSessionId(req: Request): string | undefined {
+  const header = req.headers["mcp-session-id"];
+  return Array.isArray(header) ? header[0] : header;
+}
+
+function sendJsonRpcError(res: Response, status: number, code: number, message: string): void {
+  res.status(status).json({
+    jsonrpc: "2.0",
+    error: { code, message },
+    id: null,
+  });
 }
 
 // Check if running in local stdio mode (e.g. `node dist/index.js --stdio`)
@@ -35,7 +50,7 @@ const isStdio = process.argv.includes("--stdio");
 if (isStdio) {
   // Local stdio mode for Claude Desktop running locally
   console.error(`[CINE-AI MCP] Starting in stdio mode (connecting to ${config.baseUrl})...`);
-  const server = createMcpServer();
+  const server = createMcpServer(() => "stdio");
   const transport = new StdioServerTransport();
 
   initializeDefaultAuth().catch((err) => {
@@ -47,37 +62,45 @@ if (isStdio) {
     process.exit(1);
   });
 } else {
-  // HTTP / SSE mode for cloud hosting on Railway
+  // Streamable HTTP mode for cloud hosting on Railway
   const app = express();
 
   app.use(
     cors({
       origin: "*",
-      methods: ["GET", "POST", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization", "x-session-id"],
+      methods: ["GET", "POST", "DELETE", "OPTIONS"],
+      allowedHeaders: [
+        "Content-Type",
+        "Authorization",
+        "Mcp-Session-Id",
+        "Mcp-Protocol-Version",
+        "Last-Event-ID",
+      ],
+      exposedHeaders: ["Mcp-Session-Id"],
     })
   );
 
   app.use(express.json({ limit: "5mb" }));
 
-  // Map to store active SSE transports by sessionId
-  const sseTransports = new Map<string, SSEServerTransport>();
+  // Map to store active Streamable HTTP transports by Mcp-Session-Id
+  const transports = new Map<string, StreamableHTTPServerTransport>();
 
   // 1. Healthcheck for Railway and monitoring
   app.get("/health", (_req: Request, res: Response) => {
     res.json({
       status: "UP",
+      transport: "streamable-http",
       service: config.serverName,
       version: config.serverVersion,
       backendUrl: config.baseUrl,
-      activeSessions: sseTransports.size,
-      authenticated: sessionStore.isAuthenticated(),
+      activeSessions: transports.size,
+      defaultAuthenticated: sessionStore.isAuthenticated(),
       timestamp: new Date().toISOString(),
     });
   });
 
   // 2. Friendly root landing page
-  app.get("/", (_req: Request, res: Response) => {
+  app.get("/", (req: Request, res: Response) => {
     res.send(`
       <!DOCTYPE html>
       <html>
@@ -94,20 +117,21 @@ if (isStdio) {
         <body>
           <span class="badge">● SERVICE ACTIVE</span>
           <h1>🎬 CINE-AI Model Context Protocol (MCP) Server</h1>
-          <p>This service provides the Model Context Protocol endpoint for <strong>Claude Desktop</strong>, Claude Web, and MCP-compatible AI clients to discover, hold, and book cinema tickets on CINE-AI.</p>
+          <p>This service provides the <strong>Streamable HTTP</strong> Model Context Protocol endpoint for <strong>Claude Desktop</strong>, Claude Web, and MCP-compatible AI clients to discover, hold, and book cinema tickets on CINE-AI.</p>
           
           <div class="card">
             <h3>🔗 How to Connect from Claude</h3>
             <p>In Claude's Remote MCP configuration, enter the HTTPS endpoint:</p>
-            <p><code>https://${_req.headers.host || "your-domain.up.railway.app"}/mcp</code></p>
+            <p><code>https://${req.headers.host || "your-domain.up.railway.app"}/mcp</code></p>
           </div>
 
           <div class="card">
             <h3>⚙️ Current Status</h3>
             <ul>
+              <li><strong>Transport:</strong> Streamable HTTP (<code>POST</code> / <code>GET</code> / <code>DELETE /mcp</code>)</li>
               <li><strong>Backend Target:</strong> <code>${config.baseUrl}</code></li>
-              <li><strong>Active SSE Sessions:</strong> ${sseTransports.size}</li>
-              <li><strong>Registered Tools:</strong> 17 (Auth, Movies, Theaters, Showtimes, Seat Maps, Recommendations, Holds, Bookings, Alerts)</li>
+              <li><strong>Active MCP Sessions:</strong> ${transports.size}</li>
+              <li><strong>Registered Tools:</strong> 19 (Auth, Movies, Theaters, Showtimes, Seat Maps, Recommendations, Holds, Bookings, Alerts)</li>
             </ul>
           </div>
         </body>
@@ -115,78 +139,108 @@ if (isStdio) {
     `);
   });
 
-  // 3. SSE Transport Handshake: GET /mcp or GET /sse
-  const handleSse = async (req: Request, res: Response) => {
-    console.log(`[MCP] New incoming SSE connection from ${req.ip} (${req.headers["user-agent"] || "unknown"})...`);
-
-    // Initialize transport directing POST messages to /mcp/messages
-    const transport = new SSEServerTransport("/mcp/messages", res);
-    const sessionId = transport.sessionId;
-
-    const mcpServer = createMcpServer(sessionId);
-    sseTransports.set(sessionId, transport);
-
-    console.log(`[MCP] Session created: ${sessionId} (Active sessions: ${sseTransports.size})`);
-
-    // Clean up when client disconnects
-    res.on("close", () => {
-      console.log(`[MCP] SSE connection closed for session: ${sessionId}`);
-      sseTransports.delete(sessionId);
-      // NOTE: Do NOT clear sessionStore auth here. Claude closes and re-opens connections
-      // across rotating worker IPs on every turn. User auth persists until explicit logout!
-      mcpServer.close().catch(() => {});
-    });
+  // 3. Streamable HTTP JSON-RPC handler: POST /mcp
+  app.post("/mcp", async (req: Request, res: Response) => {
+    const sessionId = getHeaderSessionId(req);
 
     try {
+      if (sessionId) {
+        const existingTransport = transports.get(sessionId);
+        if (!existingTransport) {
+          console.warn(`[MCP] POST /mcp received for unknown or expired session: ${sessionId}`);
+          sendJsonRpcError(
+            res,
+            404,
+            -32001,
+            `Session ${sessionId} not found or expired. Please send an initialize request to /mcp.`
+          );
+          return;
+        }
+        await existingTransport.handleRequest(req, res, req.body);
+        return;
+      }
+
+      if (!isInitializeRequest(req.body)) {
+        sendJsonRpcError(res, 400, -32000, "Bad Request: Missing Mcp-Session-Id header.");
+        return;
+      }
+
+      console.log(
+        `[MCP] Initializing new Streamable HTTP session from ${req.ip} (${req.headers["user-agent"] || "unknown"})...`
+      );
+
+      let transport: StreamableHTTPServerTransport;
+      const cleanupSession = (sid?: string) => {
+        if (!sid) return;
+        transports.delete(sid);
+        sessionStore.clear(sid);
+      };
+
+      transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => randomUUID(),
+        enableJsonResponse: false,
+        onsessioninitialized: (sid) => {
+          transports.set(sid, transport);
+          console.log(`[MCP] Session initialized: ${sid} (Active sessions: ${transports.size})`);
+        },
+        onsessionclosed: (sid) => {
+          console.log(`[MCP] Session closed via DELETE: ${sid}`);
+          cleanupSession(sid);
+        },
+      });
+
+      transport.onclose = () => {
+        const sid = transport.sessionId;
+        if (sid && transports.has(sid)) {
+          console.log(`[MCP] Transport closed for session: ${sid}`);
+          cleanupSession(sid);
+        }
+      };
+
+      const mcpServer = createMcpServer(() => transport.sessionId);
       await mcpServer.connect(transport);
+      await transport.handleRequest(req, res, req.body);
     } catch (err: any) {
-      console.error(`[MCP] Error connecting session ${sessionId}:`, err);
+      console.error(`[MCP] Error handling POST /mcp:`, err);
       if (!res.headersSent) {
-        res.status(500).end("Failed to establish SSE transport");
+        sendJsonRpcError(res, 500, -32603, "Internal server error.");
       }
     }
-  };
+  });
 
-  app.get("/mcp", handleSse);
-  app.get("/sse", handleSse);
-
-  // 4. JSON-RPC Message Handler: POST /mcp/messages or POST /messages
-  const handleMessages = async (req: Request, res: Response) => {
-    const sessionId = (req.query.sessionId as string) || (req.headers["x-session-id"] as string);
+  // 4. Streamable HTTP SSE notification stream (GET /mcp) & session termination (DELETE /mcp)
+  const handleSessionRequest = async (req: Request, res: Response) => {
+    const sessionId = getHeaderSessionId(req);
 
     if (!sessionId) {
-      res.status(400).json({ error: "Missing sessionId query parameter or x-session-id header." });
+      sendJsonRpcError(res, 400, -32000, "Bad Request: Missing Mcp-Session-Id header.");
       return;
     }
 
-    const transport = sseTransports.get(sessionId);
-
+    const transport = transports.get(sessionId);
     if (!transport) {
-      console.warn(`[MCP] Message received for unknown or expired session: ${sessionId}`);
-      res.status(404).json({
-        error: `Session ${sessionId} not found or expired. Please re-open the SSE connection to /mcp.`,
-      });
+      sendJsonRpcError(res, 404, -32001, `Session ${sessionId} not found or expired.`);
       return;
     }
 
     try {
-      await transport.handlePostMessage(req, res, req.body);
+      await transport.handleRequest(req, res);
     } catch (err: any) {
-      console.error(`[MCP] Error handling message for session ${sessionId}:`, err);
+      console.error(`[MCP] Error handling ${req.method} /mcp for session ${sessionId}:`, err);
       if (!res.headersSent) {
-        res.status(500).json({ error: "Failed to process message." });
+        sendJsonRpcError(res, 500, -32603, "Internal server error.");
       }
     }
   };
 
-  app.post("/mcp/messages", handleMessages);
-  app.post("/messages", handleMessages);
+  app.get("/mcp", handleSessionRequest);
+  app.delete("/mcp", handleSessionRequest);
 
   // Start HTTP Server
-  app.listen(config.port, config.host, () => {
+  const httpServer = app.listen(config.port, config.host, () => {
     console.log(`=======================================================`);
     console.log(`🎬 CINE-AI MCP Server running at http://${config.host}:${config.port}`);
-    console.log(`📡 Remote MCP endpoint: http://${config.host}:${config.port}/mcp`);
+    console.log(`📡 Streamable HTTP endpoint: http://${config.host}:${config.port}/mcp`);
     console.log(`🎯 Connected to CINE-AI Backend: ${config.baseUrl}`);
     console.log(`=======================================================`);
 
@@ -195,4 +249,24 @@ if (isStdio) {
       console.warn(`[AUTH] Background auth failed:`, err);
     });
   });
+
+  // Graceful shutdown
+  const shutdown = async (signal: string) => {
+    console.log(`[MCP] Received ${signal}, shutting down active sessions (${transports.size})...`);
+    for (const [sid, transport] of transports.entries()) {
+      try {
+        await transport.close();
+      } catch (err) {
+        console.error(`[MCP] Error closing transport ${sid}:`, err);
+      }
+      sessionStore.clear(sid);
+    }
+    transports.clear();
+    httpServer.close(() => {
+      process.exit(0);
+    });
+  };
+
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
